@@ -1,0 +1,114 @@
+<svg viewBox="0 0 680 980" width="680" xmlns="http://www.w3.org/2000/svg" role="img">
+<title>RK3568 MIPI DSI 显示驱动程序框图</title>
+<desc>从内核启动、DTS 匹配、panel 驱动判断、component 绑定，到 panel 初始化、DSI/D-PHY 使能、VOP2 输出与背光使能直到屏点亮，并标出 7.3.8 当前缺 panel 驱动的分支。</desc>
+<defs>
+<marker id="arrowhead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="#8aa0b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+<style>
+text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",Segoe UI,sans-serif;font-weight:400}
+.bg{fill:#12161d;stroke:#2a3442;stroke-width:1}
+.box{stroke-width:0.8}
+.th{font-size:14px;font-weight:500;fill:#e6edf5}
+.ts{font-size:12px;fill:#9fb0c4}
+.arr{stroke:#8aa0b8;stroke-width:1.5;fill:none;marker-end:url(#arrowhead)}
+.lb{fill:#9fb0c4;font-size:12px}
+.blue .box{fill:#16263b;stroke:#3b6ea8}
+.blue .th{fill:#e6edf5}
+.blue .ts{fill:#a9c1dc}
+.amber .box{fill:#2c2210;stroke:#b07a20}
+.amber .th{fill:#ffe7bd}
+.amber .ts{fill:#d9bd88}
+</style>
+</defs>
+
+<rect class="bg" x="0" y="0" width="680" height="980" rx="14"/>
+
+<g class="blue">
+<rect class="box" x="150" y="30" width="280" height="44" rx="22"/>
+<text class="th" x="290" y="52" text-anchor="middle" dominant-baseline="central">开始：内核启动 / 模块初始化</text>
+</g>
+
+<g class="blue">
+<rect class="box" x="120" y="102" width="340" height="56" rx="8"/>
+<text class="th" x="290" y="123" text-anchor="middle" dominant-baseline="central">DTS 节点匹配（rk3568-evb1-v10.dts）</text>
+<text class="ts" x="290" y="144" text-anchor="middle" dominant-baseline="central">vop · dsi0 · dphy0 · pwm5 · panel@0</text>
+</g>
+
+<g class="amber">
+<path class="box" d="M290 190 L410 222 L290 254 L170 222 Z"/>
+<text class="th" x="290" y="222" text-anchor="middle" dominant-baseline="central">panel 驱动匹配？</text>
+</g>
+
+<g class="amber">
+<rect class="box" x="472" y="184" width="168" height="76" rx="8"/>
+<text class="th" x="556" y="203" text-anchor="middle" dominant-baseline="central">否：7.3.8 现状</text>
+<text class="ts" x="556" y="223" text-anchor="middle" dominant-baseline="central">缺 panel 驱动</text>
+<text class="ts" x="556" y="243" text-anchor="middle" dominant-baseline="central">无 /dev/dri，屏不亮</text>
+</g>
+
+<g class="blue">
+<rect class="box" x="120" y="286" width="340" height="56" rx="8"/>
+<text class="th" x="290" y="307" text-anchor="middle" dominant-baseline="central">各子驱动 probe 并注册 component</text>
+<text class="ts" x="290" y="328" text-anchor="middle" dominant-baseline="central">dsi0 / dphy0 / panel：pclk、phys、reset GPIO</text>
+</g>
+
+<g class="blue">
+<path class="box" d="M290 374 L420 406 L290 438 L160 406 Z"/>
+<text class="th" x="290" y="406" text-anchor="middle" dominant-baseline="central">component 全部就绪？</text>
+</g>
+
+<g class="blue">
+<rect class="box" x="120" y="470" width="340" height="56" rx="8"/>
+<text class="th" x="290" y="491" text-anchor="middle" dominant-baseline="central">component bind → drm_dev_register</text>
+<text class="ts" x="290" y="512" text-anchor="middle" dominant-baseline="central">生成 /dev/dri/card0、fb0（DRM_FBDEV）</text>
+</g>
+
+<g class="amber">
+<rect class="box" x="120" y="554" width="340" height="56" rx="8"/>
+<text class="th" x="290" y="575" text-anchor="middle" dominant-baseline="central">panel prepare / enable</text>
+<text class="ts" x="290" y="596" text-anchor="middle" dominant-baseline="central">复位时序 + DSI 发送 panel-init-sequence（LP）</text>
+</g>
+
+<g class="blue">
+<rect class="box" x="120" y="638" width="340" height="56" rx="8"/>
+<text class="th" x="290" y="659" text-anchor="middle" dominant-baseline="central">DSI host + D-PHY 使能</text>
+<text class="ts" x="290" y="680" text-anchor="middle" dominant-baseline="central">D-PHY 上电 → 4 lane 高速视频模式（MODE_VIDEO）</text>
+</g>
+
+<g class="blue">
+<rect class="box" x="120" y="722" width="340" height="56" rx="8"/>
+<text class="th" x="290" y="743" text-anchor="middle" dominant-baseline="central">VOP2 使能 VP1 → dsi0_in_vp1</text>
+<text class="ts" x="290" y="764" text-anchor="middle" dominant-baseline="central">像素流从 VOP2 经 DSI0 输出到 J20</text>
+</g>
+
+<g class="blue">
+<rect class="box" x="120" y="806" width="340" height="56" rx="8"/>
+<text class="th" x="290" y="827" text-anchor="middle" dominant-baseline="central">背光使能：PWM5（GPIO0_C4 / AD21）</text>
+<text class="ts" x="290" y="848" text-anchor="middle" dominant-baseline="central">pwm-backlight 调光 → J20 pin20，屏亮</text>
+</g>
+
+<g class="blue">
+<rect class="box" x="150" y="890" width="280" height="44" rx="22"/>
+<text class="th" x="290" y="912" text-anchor="middle" dominant-baseline="central">结束：屏点亮，fbdev / libdrm 输出</text>
+</g>
+
+<line class="arr" x1="290" y1="74" x2="290" y2="102"/>
+<line class="arr" x1="290" y1="158" x2="290" y2="190"/>
+<line class="arr" x1="290" y1="254" x2="290" y2="286"/>
+<line class="arr" x1="410" y1="222" x2="472" y2="222"/>
+<line class="arr" x1="290" y1="342" x2="290" y2="374"/>
+<path class="arr" d="M160 406 H78 V314 H120"/>
+<line class="arr" x1="290" y1="438" x2="290" y2="470"/>
+<line class="arr" x1="290" y1="526" x2="290" y2="554"/>
+<line class="arr" x1="290" y1="610" x2="290" y2="638"/>
+<line class="arr" x1="290" y1="694" x2="290" y2="722"/>
+<line class="arr" x1="290" y1="778" x2="290" y2="806"/>
+<line class="arr" x1="290" y1="862" x2="290" y2="890"/>
+
+<text class="lb" x="300" y="270" dominant-baseline="central">是</text>
+<text class="lb" x="441" y="211" text-anchor="middle" dominant-baseline="central">否</text>
+<text class="lb" x="300" y="454" dominant-baseline="central">是</text>
+<text class="lb" x="88" y="396" dominant-baseline="central">否：-EPROBE_DEFER</text>
+<text class="lb" x="290" y="958" text-anchor="middle">实板：RESET=GPIO2_C1/G23 · BL_PWM=PWM5(GPIO0_C4) · 屏供电=J20-25/26 5V</text>
+</svg>
