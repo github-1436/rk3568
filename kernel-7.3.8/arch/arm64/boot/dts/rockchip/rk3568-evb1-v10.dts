@@ -37,6 +37,25 @@
 		stdout-path = "serial2:1500000n8";
 	};
 
+	/*
+	 * ztl: 两路 YT8531C 各自用本地 25MHz 晶振，CLKOUT125(35) 经 100Ω 串阻
+	 * 送到 SoC 的 GMACx_MCLKINOUT。MAC 侧 clock_in_out="input"，SCLK_GMAC0/1
+	 * 的父时钟选这两个外部 125MHz 固定时钟（名字需与 clk-rk3568.c 的 mux 父名一致）。
+	 */
+	gmac0_clkin: external-gmac0-clock {
+		compatible = "fixed-clock";
+		clock-frequency = <125000000>;
+		clock-output-names = "gmac0_clkin";
+		#clock-cells = <0>;
+	};
+
+	gmac1_clkin: external-gmac1-clock {
+		compatible = "fixed-clock";
+		clock-frequency = <125000000>;
+		clock-output-names = "gmac1_clkin";
+		#clock-cells = <0>;
+	};
+
 	dc_12v: regulator-dc-12v {
 		compatible = "regulator-fixed";
 		regulator-name = "dc_12v";
@@ -246,11 +265,35 @@
 	status = "okay";
 };
 
+/*
+ * ztl: 实板 GMAC0 接 YT8531C(U12)，25MHz 本地晶振 X2；PHY CLKOUT125(35)
+ * 经 R145 100Ω 送 SoC GMAC0_MCLKINOUT(GPIO2_C2)，所以 MAC 参考时钟来自 PHY：
+ *   1) clock_in_out = "input"
+ *   2) SCLK_GMAC0 父时钟选外部 gmac0_clkin(见根节点 fixed-clock)
+ *   3) pinctrl 补 gmac0_clkinout(GPIO2_C2)
+ * phy-mode = "rgmii-id"：由 YT8531 内部提供 RGMII 延时（主线 motorcomm 驱动在
+ * rgmii-id 下把 0xA003 RX/GE_TX 延时都写成 1.95ns，并清 0xA001 bit8 的 2ns 基准），
+ * dwmac-rk 的 rk3568_set_to_rgmii() 对 RGMII_ID 传 (0,0)，MAC 侧 GRF 延时为 0。
+ * 原 "rgmii" 模式会让主线驱动清掉 PHY 的 0xA001 bit8 与 0xA003 全部延时；
+ * 而 5.10 厂商 motorcomm 驱动从不碰这两个寄存器，靠的是 YT8531 上电默认
+ * 2ns RXC delay（pin25 默认上拉），所以主线下一旦清掉就只剩 MAC 1.18ns，1G 下采不到 RXD。
+ * tx_delay/rx_delay 在 rgmii-id 下驱动不会使用（仅保留以免解析报错），留作参考。
+ */
 &gmac0 {
 	assigned-clocks = <&cru SCLK_GMAC0_RX_TX>, <&cru SCLK_GMAC0>;
-	assigned-clock-parents = <&cru SCLK_GMAC0_RGMII_SPEED>;
+	assigned-clock-parents = <&cru SCLK_GMAC0_RGMII_SPEED>, <&gmac0_clkin>;
 	assigned-clock-rates = <0>, <125000000>;
-	clock_in_out = "output";
+	clock_in_out = "input";
+	/*
+	 * ztl: YT8531C PHYRSTB(12) 经 R142 0R 接 GPIO2_D3，对地只有 C274 100nF，
+	 * 板上没有上拉；主线 mdio_device 的 reset-gpios 要等 MDIO 枚举到 PHY 后
+	 * 才释放复位，而复位期间 PHY 不响应 MDIO、CLKOUT125 也不输出（MAC 也没
+	 * 有参考时钟）。改由 stmmac 在注册 MDIO 总线前用 snps,reset-gpio 拉低
+	 * 20ms 再释放并等待 100ms（与 5.10 evb dts 的复位时序一致）。
+	 */
+	snps,reset-gpio = <&gpio2 RK_PD3 GPIO_ACTIVE_LOW>;
+	snps,reset-active-low;
+	snps,reset-delays-us = <0 20000 100000>;
 	phy-handle = <&rgmii_phy0>;
 	phy-mode = "rgmii-id";
 	pinctrl-names = "default";
@@ -258,15 +301,27 @@
 		     &gmac0_tx_bus2
 		     &gmac0_rx_bus2
 		     &gmac0_rgmii_clk
-		     &gmac0_rgmii_bus>;
+		     &gmac0_rgmii_bus
+		     &gmac0_clkinout>;
+	tx_delay = <0x3c>;
+	rx_delay = <0x2f>;
 	status = "okay";
 };
 
+/*
+ * ztl: 实板 GMAC1 接 YT8531C(U15)，25MHz 本地晶振 X3；PHY CLKOUT125(35)
+ * 经 R171 100Ω 送 SoC GMAC1_MCLKINOUT_M1(GPIO4_C1)，时钟方向同为 input。
+ * tx_delay/rx_delay(0x4f/0x26) 取自 5.10 参考工程实板值，rgmii-id 下不使用。
+ */
 &gmac1 {
 	assigned-clocks = <&cru SCLK_GMAC1_RX_TX>, <&cru SCLK_GMAC1>;
-	assigned-clock-parents = <&cru SCLK_GMAC1_RGMII_SPEED>;
+	assigned-clock-parents = <&cru SCLK_GMAC1_RGMII_SPEED>, <&gmac1_clkin>;
 	assigned-clock-rates = <0>, <125000000>;
-	clock_in_out = "output";
+	clock_in_out = "input";
+	/* ztl: 同 GMAC0，GMAC1_RSTn=GPIO2_D1，复位时序 20ms/100ms */
+	snps,reset-gpio = <&gpio2 RK_PD1 GPIO_ACTIVE_LOW>;
+	snps,reset-active-low;
+	snps,reset-delays-us = <0 20000 100000>;
 	phy-handle = <&rgmii_phy1>;
 	phy-mode = "rgmii-id";
 	pinctrl-names = "default";
@@ -274,7 +329,10 @@
 		     &gmac1m1_tx_bus2
 		     &gmac1m1_rx_bus2
 		     &gmac1m1_rgmii_clk
-		     &gmac1m1_rgmii_bus>;
+		     &gmac1m1_rgmii_bus
+		     &gmac1m1_clkinout>;
+	tx_delay = <0x4f>;
+	rx_delay = <0x26>;
 	status = "okay";
 };
 
@@ -592,23 +650,33 @@
 	status = "okay";
 };
 
+/*
+ * ztl: 原理图 NET0/NET1：PHYAD0(RXD3) 经 4.7K 上拉到 VCCIO_PHYx（PHY0 R122、
+ * PHY1 R148），PHYAD1(RXCLK)/PHYAD2(RXDV) 经 4.7K 下拉到 GND（R124/R126、
+ * R150/R152），地址 = 0b001 = 0x01（原理图亦标注 "PHY Address:0x01 (default)"）。
+ * 复位脚：GMAC0_RSTn=GPIO2_D3、GMAC1_RSTn=GPIO2_D1（低有效，VCCIO5=3.3V），
+ * 已上移到 &gmac0/&gmac1 的 snps,reset-gpio，这里不再放 reset-gpios
+ * （否则会和 stmmac 抢同一个 GPIO，且枚举前不会释放复位）。
+ *
+ * motorcomm,clk-out-frequency-hz：MAC 的 125MHz 参考时钟(gmac0/1_clkin)来自
+ * PHY CLKOUT125(35)，motorcomm 驱动缺省按 0(关闭)处理，会在 yt8531_probe()
+ * 里清掉 YT8531_SCR_SYNCE_ENABLE 把 CLKOUT 关掉 → MAC 没时钟 DMA 软复位
+ * (DMA_BUS_MODE.SWR) 永远不结束，报 "Failed to reset the dma"。必须显式写
+ * 125000000 让 CLKOUT125 保持输出。
+ */
 &mdio0 {
-	rgmii_phy0: ethernet-phy@0 {
+	rgmii_phy0: ethernet-phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c22";
-		reg = <0x0>;
-		reset-assert-us = <20000>;
-		reset-deassert-us = <100000>;
-		reset-gpios = <&gpio2 RK_PD3 GPIO_ACTIVE_LOW>;
+		reg = <0x1>;
+		motorcomm,clk-out-frequency-hz = <125000000>;
 	};
 };
 
 &mdio1 {
-	rgmii_phy1: ethernet-phy@0 {
+	rgmii_phy1: ethernet-phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c22";
-		reg = <0x0>;
-		reset-assert-us = <20000>;
-		reset-deassert-us = <100000>;
-		reset-gpios = <&gpio2 RK_PD1 GPIO_ACTIVE_LOW>;
+		reg = <0x1>;
+		motorcomm,clk-out-frequency-hz = <125000000>;
 	};
 };
 

@@ -1827,12 +1827,68 @@ static int yt8521_led_hw_control_get(struct phy_device *phydev, u8 index,
 	return 0;
 }
 
+static int yt8531_rxclk_duty_init(struct phy_device *phydev)
+{
+	unsigned int value = 0x9696;
+	int ret;
+
+	ret = ytphy_write_ext_with_lock(phydev, 0xa040, 0xffff);
+	if (ret < 0)
+		return ret;
+
+	ret = ytphy_write_ext_with_lock(phydev, 0xa041, 0xff);
+	if (ret < 0)
+		return ret;
+
+	ret = ytphy_write_ext_with_lock(phydev, 0xa039, 0xbf00);
+	if (ret < 0)
+		return ret;
+
+	/* nodelay duty = 0x9696 (default)
+	 * fixed delay duty = 0x4040
+	 * step delay 0xf duty = 0x4041
+	 */
+	if (phydev->interface == PHY_INTERFACE_MODE_RGMII_ID ||
+	    phydev->interface == PHY_INTERFACE_MODE_RGMII_RXID)
+		value = 0x4040;
+
+	ret = ytphy_write_ext_with_lock(phydev, 0xa03a, value);
+	if (ret < 0)
+		return ret;
+	ret = ytphy_write_ext_with_lock(phydev, 0xa03b, value);
+	if (ret < 0)
+		return ret;
+	ret = ytphy_write_ext_with_lock(phydev, 0xa03c, value);
+	if (ret < 0)
+		return ret;
+	ret = ytphy_write_ext_with_lock(phydev, 0xa03d, value);
+	if (ret < 0)
+		return ret;
+	ret = ytphy_write_ext_with_lock(phydev, 0xa03e, value);
+	if (ret < 0)
+		return ret;
+	ret = ytphy_write_ext_with_lock(phydev, 0xa03f, value);
+	if (ret < 0)
+		return ret;
+
+	return 0;
+}
+
 static int yt8531_config_init(struct phy_device *phydev)
 {
 	struct device *dev = &phydev->mdio.dev;
-	int ret;
+	int ret, val;
 
 	ret = ytphy_rgmii_clk_delay_config_with_lock(phydev);
+	if (ret < 0)
+		return ret;
+
+	/* PHY_CLK_OUT 125M enabled (default) */
+	ret = ytphy_write_ext_with_lock(phydev, 0xa012, 0xd0);
+	if (ret < 0)
+		return ret;
+
+	ret = yt8531_rxclk_duty_init(phydev);
 	if (ret < 0)
 		return ret;
 
@@ -1857,6 +1913,23 @@ static int yt8531_config_init(struct phy_device *phydev)
 	phy_lock_mdio_bus(phydev);
 	ret = yt8531_set_ds(phydev);
 	phy_unlock_mdio_bus(phydev);
+	if (ret < 0)
+		return ret;
+
+	/* RXC, PHY_CLK_OUT and RXData Drive strength:
+	 * Drive strength of RXC = 6, PHY_CLK_OUT = 3, RXD0 = 4 (default 1.8v)
+	 * If the io voltage is 3.3v, PHY_CLK_OUT = 2, set 0xa010 = 0xdacf
+	 */
+	ret = ytphy_write_ext_with_lock(phydev, 0xa010, 0xdbcf);
+	if (ret < 0)
+		return ret;
+
+	/* Change 100M default BGS voltage from 0x294c to 0x274c */
+	val = ytphy_read_ext_with_lock(phydev, 0x57);
+	if (val < 0)
+		return val;
+	val = (val & ~(0xf << 8)) | (7 << 8);
+	ret = ytphy_write_ext_with_lock(phydev, 0x57, val);
 	if (ret < 0)
 		return ret;
 
@@ -1949,6 +2022,70 @@ static void yt8531_link_change_notify(struct phy_device *phydev)
 					 YT8521_RC1R_TX_CLK_SEL_INVERTED, val);
 	if (ret < 0)
 		phydev_warn(phydev, "Modify TX_CLK_SEL err:%d\n", ret);
+}
+
+/**
+ * yt8531_read_status() - determine the negotiated speed and duplex
+ * @phydev: a pointer to a &struct phy_device
+ *
+ * The generic status read derives the speed from the link partner's
+ * advertisement. That reports 1000Mbps whenever the link partner
+ * advertises 1000BASE-T, even if this PHY auto-downgraded the link to
+ * 100Mbps (YTPHY_SSR_DOWNGRADE) because the cable or connector cannot
+ * carry all four pairs. Read the PHY specific status register to report
+ * the speed and duplex actually in use instead.
+ *
+ * Returns 0 or negative errno code.
+ */
+static int yt8531_read_status(struct phy_device *phydev)
+{
+	int old_link = phydev->link;
+	int status;
+	int ret;
+
+	ret = genphy_read_status(phydev);
+	if (ret < 0)
+		return ret;
+
+	ret = phy_read(phydev, YTPHY_SPECIFIC_STATUS_REG);
+	if (ret < 0)
+		return ret;
+
+	status = ret;
+
+	if (!(status & YTPHY_SSR_LINK)) {
+		if (old_link)
+			phydev_info(phydev, "link down\n");
+		phydev->link = 0;
+		return 0;
+	}
+
+	if (!old_link) {
+		phydev_info(phydev, "link up, ssr 0x%04x%s\n", status,
+			    (status & YTPHY_SSR_DOWNGRADE) ?
+			    " (auto-downgraded)" : "");
+	}
+	phydev->link = 1;
+
+	switch (status & YTPHY_SSR_SPEED_MASK) {
+	case YTPHY_SSR_SPEED_10M:
+		phydev->speed = SPEED_10;
+		break;
+	case YTPHY_SSR_SPEED_100M:
+		phydev->speed = SPEED_100;
+		break;
+	case YTPHY_SSR_SPEED_1000M:
+		phydev->speed = SPEED_1000;
+		break;
+	default:
+		phydev->speed = SPEED_UNKNOWN;
+		break;
+	}
+
+	phydev->duplex = (status & YTPHY_SSR_DUPLEX) ?
+			 DUPLEX_FULL : DUPLEX_HALF;
+
+	return 0;
 }
 
 /**
@@ -3115,6 +3252,7 @@ static struct phy_driver motorcomm_phy_drvs[] = {
 		.name		= "YT8531 Gigabit Ethernet",
 		.probe		= yt8531_probe,
 		.config_init	= yt8531_config_init,
+		.read_status	= yt8531_read_status,
 		.suspend	= genphy_suspend,
 		.resume		= genphy_resume,
 		.get_wol	= ytphy_get_wol,
