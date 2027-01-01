@@ -542,6 +542,10 @@ deps_config := \
 	drivers/net/wireless/quantenna/Kconfig \
 	drivers/net/wireless/quantenna/qtnfmac/Kconfig \
 	drivers/net/wireless/virtual/Kconfig \
+	drivers/net/wireless/rockchip_wlan/Kconfig \
+	drivers/net/wireless/rockchip_wlan/rkwifi/Kconfig \
+	drivers/net/wireless/rockchip_wlan/cywdhd/Kconfig \
+	drivers/net/wireless/rockchip_wlan/infineon/Kconfig \
 	drivers/net/wan/Kconfig \
 	drivers/net/wan/framer/Kconfig \
 	drivers/net/ieee802154/Kconfig \

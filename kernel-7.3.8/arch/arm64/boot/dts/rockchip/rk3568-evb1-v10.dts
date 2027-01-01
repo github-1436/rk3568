@@ -79,8 +79,13 @@
 	leds {
 		compatible = "gpio-leds";
 
+		/*
+		 * ztl: 原理图第 8/21 页，WORKING_LEDEN_H = GPIO0_C3(AE23)，
+		 * 高电平经 R188 10K 驱动 Q6(S8050) 点亮 DS1；原 EVB1 的
+		 * GPIO0_C0 在本板是 E-key 的 W_DISABLE1（第 19 页），已改为 C3。
+		 */
 		led_work: led-0 {
-			gpios = <&gpio0 RK_PC0 GPIO_ACTIVE_HIGH>;
+			gpios = <&gpio0 RK_PC3 GPIO_ACTIVE_HIGH>;
 			function = LED_FUNCTION_HEARTBEAT;
 			color = <LED_COLOR_ID_BLUE>;
 			linux,default-trigger = "heartbeat";
@@ -133,10 +138,15 @@
 		vin-supply = <&dc_12v>;
 	};
 
+	/*
+	 * ztl: 原理图第 8/22 页，本板 USB host 供电使能是 USB_PWREN = GPIO0_D3
+	 * （U4 RS0104 1.8V->3.3V 电平转换为 USB_PWREN_H -> U29 MT9700HT5 EN）。
+	 * 原 EVB1 用的 GPIO0_A6 在本板是 PCIE30X2_CLKREQn_M0（第 8 页），必须让给 PCIe。
+	 */
 	vcc5v0_usb_host: regulator-vcc5v0-usb-host {
 		compatible = "regulator-fixed";
 		enable-active-high;
-		gpio = <&gpio0 RK_PA6 GPIO_ACTIVE_HIGH>;
+		gpio = <&gpio0 RK_PD3 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&vcc5v0_usb_host_en>;
 		regulator-name = "vcc5v0_usb_host";
@@ -145,10 +155,16 @@
 		vin-supply = <&vcc5v0_usb>;
 	};
 
+	/*
+	 * ztl: 本板 USB OTG 供电使能是 USB_OTG_PWREN = GPIO0_D4
+	 * （U4 -> USB_OTG_PWREN_H -> U30 MT9700HT5 EN，第 8/22 页）。
+	 * 参考内核 vcc5v0_otg 也是 GPIO0_PD4；参考内核 vcc3v3_pcie 同样写 GPIO0_PD4，
+	 * 两者共用该脚（与参考内核最终 dtb 一致）。
+	 */
 	vcc5v0_usb_otg: regulator-vcc5v0-usb-otg {
 		compatible = "regulator-fixed";
 		enable-active-high;
-		gpio = <&gpio0 RK_PA5 GPIO_ACTIVE_HIGH>;
+		gpio = <&gpio0 RK_PD4 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&vcc5v0_usb_otg_en>;
 		regulator-name = "vcc5v0_usb_otg";
@@ -176,20 +192,94 @@
 		};
 	};
 
-	vcc3v3_lcd1_n: regulator-vcc3v3-lcd1-n {
+	/*
+	 * ztl: 原 EVB1 的 vcc3v3_lcd1_n 占用 GPIO0_C5，本板无 LCD1，
+	 * 且原理图第 8 页 GPIO0_C5(AC21) = PCIE30X2_WAKEn_M0，
+	 * 故删除该 regulator（连同 pinctrl 组 vcc3v3_lcd1_n_en）。（参考内核仍有 lcd1_n，
+	 * 但本板无 LCD1，不影响 PCIe：pcie3x2 只用 reset-gpios，不用 M0 pinctrl。）
+	 */
+
+	/*
+	 * ztl: PCIe 供电，与参考内核 kernel-zhengdianyuanzi（rk3568-evb1-ddr4-v10.dtsi）
+	 * 一致：enable-active-high + gpio GPIO0_D4(GPIO0_PD4) + startup-delay-us 5000
+	 * + vin-supply dc_12v，且参考内核没有给它写 pinctrl。
+	 * 参考内核最终 dtb 里 vcc3v3_pcie 与 vcc5v0_otg 同为 gpio0 28(GPIO0_D4)，
+	 * 即参考内核本身就共用该脚，这里照搬。
+	 * 备注：本板原理图上 GPIO0_D4 标的是 USB_OTG_PWREN、PCIE_PWREN 是 GPIO0_D5；
+	 * 按“和参考内核一致”先保留 D4，若实测 M.2 卡不上电再改回 D5。
+	 */
+	vcc3v3_pcie: regulator-vcc3v3-pcie {
 		compatible = "regulator-fixed";
-		regulator-name = "vcc3v3_lcd1_n";
+		enable-active-high;
+		gpio = <&gpio0 RK_PD4 GPIO_ACTIVE_HIGH>;
+		regulator-name = "vcc3v3_pcie";
 		regulator-min-microvolt = <3300000>;
 		regulator-max-microvolt = <3300000>;
-		enable-active-high;
-		gpio = <&gpio0 RK_PC5 GPIO_ACTIVE_HIGH>;
-		vin-supply = <&vcc3v3_sys>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&vcc3v3_lcd1_n_en>;
+		startup-delay-us = <5000>;
+		vin-supply = <&dc_12v>;
+	};
 
-		regulator-state-mem {
-			regulator-off-in-suspend;
-		};
+	/*
+	 * ztl: 参考内核没有 vcc3v3_pi6c（PI6C 时钟 3.3V）与 vcc3v3_wifi（J19 E-key 供电）
+	 * 这两个 regulator，且 pcie2x1 为 disabled，这里同样删除，保持与参考内核一致。
+	 * 若后续要调 J19/SDIO WiFi，按参考内核走 &sdmmc2 + wireless_wlan(GPIO3_PD4)。
+	 */
+	/*
+	 * ztl: WiFi/BT = AP6398S（M.2 E-key J19 模块，SDIO WiFi + UART8 BT + PCM）
+	 * 原理图第 19 页：
+	 *   WIFI_PWREN_H  = GPIO3_A2 -> U32 MT9700HT5 EN，供 VCC3V3_WIFI 3.3V（模块主供电）
+	 *   WIFI_REG_ON   = GPIO3_D5 -> 模块 WL_REG_ON（SDIO 复位/使能，由 mmc-pwrseq 控制）
+	 *   WIFI_WAKE_HOST= GPIO3_D4 -> 模块 WL_HOST_WAKE（OOB 中断）
+	 * GPIO3_A2 用 regulator-fixed(vcc3v3_wifi) 做 sdmmc2 的 vmmc-supply：mmc core 在
+	 * 上电时序里先开 vmmc，再经 pwrseq 拉高 WL_REG_ON，保证模块先有电再出复位。
+	 * 因此 wireless_wlan 不再写 WIFI,poweren_gpio（避免与 regulator 抢同一个 GPIO）。
+	 */
+	vcc3v3_wifi: regulator-vcc3v3-wifi {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&gpio3 RK_PA2 GPIO_ACTIVE_HIGH>;
+		regulator-name = "vcc3v3_wifi";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+		startup-delay-us = <10000>;
+		vin-supply = <&vcc3v3_pcie>;
+	};
+
+	sdio_pwrseq: sdio-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		clocks = <&rk809 1>;
+		clock-names = "ext_clock";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_enable_h>;
+		post-power-on-delay-ms = <200>;
+		reset-gpios = <&gpio3 RK_PD5 GPIO_ACTIVE_LOW>;
+	};
+
+	wireless_wlan: wireless-wlan {
+		compatible = "wlan-platdata";
+		rockchip,grf = <&grf>;
+		wifi_chip_type = "ap6398s";
+		WIFI,host_wake_irq = <&gpio3 RK_PD4 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_host_wake_irq>;
+		status = "okay";
+	};
+
+	/*
+	 * ztl: 本板 BT 只走模块的 UART8（M0：TX/RX/RTS/CTS）+ PCM，没有独立的 BT reset/wake 脚
+	 * （M.2 E-key 没引这些信号），所以不写 BT,reset_gpio / BT,wake_gpio / BT,wake_host_irq；
+	 * uart_rts_gpios = GPIO2_B1 仅用于 rfkill-bt 的 rts_gpio/default 两态 pinctrl 切换。
+	 */
+	wireless_bluetooth: wireless-bluetooth {
+		compatible = "bluetooth-platdata";
+		clocks = <&rk809 1>;
+		clock-names = "ext_clock";
+		uart_rts_gpios = <&gpio2 RK_PB1 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default", "rts_gpio";
+		pinctrl-0 = <&uart8m0_rtsn>;
+		pinctrl-1 = <&uart8_gpios>;
+		status = "okay";
 	};
 };
 
@@ -198,6 +288,15 @@
 };
 
 &combphy1 {
+	status = "okay";
+};
+
+/*
+ * ztl: 参考内核 kernel-zhengdianyuanzi 把 combphy0/1/2 三个都置 okay
+ * （combphy2_psq 在参考内核里给 sata2 用）；本板 sata2 保持默认 disabled。
+ * pcie2x1 已按参考内核 disabled，combphy2 目前无消费者。
+ */
+&combphy2 {
 	status = "okay";
 };
 
@@ -680,16 +779,35 @@
 	};
 };
 
-&pinctrl {
-	display {
-		vcc3v3_lcd1_n_en: vcc3v3_lcd1_n_en {
-			rockchip,pins = <0 RK_PC5 0 &pcfg_pull_none>;
-		};
-	};
+/*
+ * ztl: PCIe 控制器，配置与参考内核 kernel-zhengdianyuanzi（rk3568-evb1-ddr4-v10.dtsi）一致：
+ * - pcie30phy: status okay，不写 data-lanes（7.3.8 驱动无该属性时默认聚合 x2，
+ *   参考内核的 &pcie30phy 也只是裸 status okay）
+ * - pcie3x2: reset-gpios = <&gpio2 RK_PD6 GPIO_ACTIVE_HIGH>（参考内核原样），
+ *   vpcie3v3-supply = <&vcc3v3_pcie>；参考内核没有给它写 pinctrl，
+ *   PERST# 走 reset-gpios 而不是 M0 专用复用脚（pcie30x2m0_pins 不引用）。
+ *   7.3.8 驱动 start_link 顺序：拉低 reset -> 开 LTSSM -> msleep(PVPERL) -> 拉高释放，
+ *   所以 ACTIVE_HIGH 语义与参考内核相同（低=复位中）。
+ * - pcie2x1: 参考内核最终 dtb 里是 disabled（J19 E-key 未启用），这里同样 disabled。
+ */
+&pcie30phy {
+	status = "okay";
+};
 
+&pcie3x2 {
+	reset-gpios = <&gpio2 RK_PD6 GPIO_ACTIVE_HIGH>;
+	vpcie3v3-supply = <&vcc3v3_pcie>;
+	status = "okay";
+};
+
+&pcie2x1 {
+	status = "disabled";
+};
+
+&pinctrl {
 	leds {
 		led_work_en: led_work_en {
-			rockchip,pins = <0 RK_PC0 RK_FUNC_GPIO &pcfg_pull_none>;
+			rockchip,pins = <0 RK_PC3 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
 
@@ -710,12 +828,29 @@
 
 	usb {
 		vcc5v0_usb_host_en: vcc5v0_usb_host_en {
-			rockchip,pins = <0 RK_PA6 RK_FUNC_GPIO &pcfg_pull_none>;
+			rockchip,pins = <0 RK_PD3 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 		vcc5v0_usb_otg_en: vcc5v0_usb_otg_en {
-			rockchip,pins = <0 RK_PA5 RK_FUNC_GPIO &pcfg_pull_none>;
+			rockchip,pins = <0 RK_PD4 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
+
+	wireless-wlan {
+		wifi_host_wake_irq: wifi-host-wake-irq {
+			rockchip,pins = <3 RK_PD4 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+		/* WL_REG_ON(GPIO3_D5) 由 mmc-pwrseq-simple 当 reset-gpios 控制 */
+		wifi_enable_h: wifi-enable-h {
+			rockchip,pins = <3 RK_PD5 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+	wireless-bluetooth {
+		uart8_gpios: uart8-gpios {
+			rockchip,pins = <2 RK_PB1 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
 };
 
 &pmu_io_domains {
@@ -766,6 +901,29 @@
 	status = "okay";
 };
 
+/*
+ * ztl: J19 M.2 E-key 模块的 SDIO WiFi（SDMMC2 M0：CLK/CMD/D0~D3）
+ * WL_REG_ON(GPIO3_D5) 由 sdio_pwrseq 用 reset-gpios 控制上电时序，见根节点 sdio_pwrseq。
+ */
+&sdmmc2 {
+	max-frequency = <150000000>;
+	no-sd;
+	no-mmc;
+	bus-width = <4>;
+	disable-wp;
+	cap-sd-highspeed;
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	mmc-pwrseq = <&sdio_pwrseq>;
+	non-removable;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdmmc2m0_bus4 &sdmmc2m0_cmd &sdmmc2m0_clk>;
+	sd-uhs-sdr104;
+	/* VCC3V3_WIFI：GPIO3_A2 -> U32 MT9700HT5 EN，mmc core 上电时先于 WL_REG_ON 打开 */
+	vmmc-supply = <&vcc3v3_wifi>;
+	status = "okay";
+};
+
 &tsadc {
 	rockchip,hw-tshut-mode = <1>;
 	rockchip,hw-tshut-polarity = <0>;
@@ -773,6 +931,16 @@
 };
 
 &uart2 {
+	status = "okay";
+};
+
+/*
+ * ztl: 蓝牙走 UART8 M0（GPIO2_C6 RX / GPIO2_C5 TX，加 CTI/CTS GPIO2_B2，
+ * RTS GPIO2_B1 仅由 rfkill-bt 在 default/rts_gpio 两态间切换）。参考内核 5.10 也是 uart8 + H4。
+ */
+&uart8 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart8m0_xfer &uart8m0_ctsn>;
 	status = "okay";
 };
 

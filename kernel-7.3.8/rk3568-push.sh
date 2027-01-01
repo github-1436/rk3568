@@ -71,6 +71,7 @@ usage() {
   RK3568_REPO_DIR=...    本地工作仓库（默认 ~/rk3568-push-repo）
   RK3568_SSH_KEY=...     SSH 私钥（默认 ~/.ssh/id_ed25519）
   RK3568_TOKEN_FILE=...  PAT 文件（默认 ~/.config/rk3568/github-token）
+  RK3568_COMMIT_MSG=...  自定义提交说明（默认 Update kernel-7.3.8 snapshot <时间>）
 EOF
 }
 
@@ -234,7 +235,7 @@ if git diff --cached --quiet; then
 else
   changed="$(git diff --cached --shortstat)"
   info "本次变更: $changed"
-  commit_msg="Update $SNAPSHOT_NAME snapshot $(date '+%Y-%m-%d %H:%M:%S %z')"
+  commit_msg="${RK3568_COMMIT_MSG:-Update $SNAPSHOT_NAME snapshot $(date '+%Y-%m-%d %H:%M:%S %z')}"
   git commit -q -m "$commit_msg"
   ok "已提交: $(git log -1 --format='%h %s')"
 fi

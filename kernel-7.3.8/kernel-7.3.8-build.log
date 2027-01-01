@@ -1,6 +1,6 @@
 [35mLog colors: [0m[36mmessage [0m[35mnotice [0m[34mwarning [0m[91merror [0m[31mfatal[0m
 
-[36mLog saved at /home/user/ztl/output/sessions/2026-12-31_22-27-26[0m
+[36mLog saved at /home/user/ztl/output/sessions/2027-01-01_19-50-48[0m
 [35mUsing last kernel version(7.3.8)[0m
 [35mUsing kernel version(7.3.8) from cmdline[0m
 [36m
@@ -64,7 +64,7 @@ RK_ROOTFS_SYSTEM=buildroot
 RK_ROOTFS_TYPE=ext4
 RK_ROOTFS_UDEV_RULES=y
 RK_SAVE_TRACKED=y
-RK_SESSION=2026-12-31_22-27-26
+RK_SESSION=2027-01-01_19-50-48
 RK_UBOOT_ARCH=arm64
 RK_UBOOT_CFG=rk3568
 RK_UPDATE=y
@@ -105,69 +105,41 @@ make: Entering directory '/home/user/ztl/kernel-7.3.8'
 [ztl-panel] PANEL_ROUTE=A  (A=existing drivers/gpu/drm/panel, B=ztl-panel/B, C=ztl-panel/C)
 [ztl-panel] PANEL_ROUTE=A  (A=existing drivers/gpu/drm/panel, B=ztl-panel/B, C=ztl-panel/C)
 [ztl-panel] PANEL_ROUTE=A  (A=existing drivers/gpu/drm/panel, B=ztl-panel/B, C=ztl-panel/C)
-  CC      drivers/net/phy/motorcomm.o
-  AR      drivers/net/phy/built-in.a
-  AR      drivers/net/built-in.a
-  AR      drivers/built-in.a
-  AR      built-in.a
-  AR      built-in-fixup.a
-  COPY    vmlinux.a
-  LD      vmlinux.o
-  MODPOST vmlinux.symvers
-  UPD     include/generated/utsversion.h
-  CC      init/version-timestamp.o
-  KSYMS   .tmp_vmlinux0.kallsyms.S
-  AS      .tmp_vmlinux0.kallsyms.o
-  LD      .tmp_vmlinux1
-  NM      .tmp_vmlinux1.syms
-  KSYMS   .tmp_vmlinux1.kallsyms.S
-  AS      .tmp_vmlinux1.kallsyms.o
-  LD      .tmp_vmlinux2
-  NM      .tmp_vmlinux2.syms
-  KSYMS   .tmp_vmlinux2.kallsyms.S
-  AS      .tmp_vmlinux2.kallsyms.o
-  LD      vmlinux.unstripped
-  NM      System.map
-  SORTTAB vmlinux.unstripped
-  OBJCOPY vmlinux
-  GEN     modules.builtin.modinfo
-  GEN     modules.builtin
-  OBJCOPY arch/arm64/boot/Image
   Image:  resource.img (with rk3568-evb1-v10.dtb logo.bmp logo_kernel.bmp) is ready
 make: Leaving directory '/home/user/ztl/kernel-7.3.8'
 [35m+ /home/user/ztl/device/rockchip/common/scripts/mk-fitimage.sh kernel/boot.img /home/user/ztl/device/rockchip/.chip/boot.its kernel/arch/arm64/boot/Image kernel/arch/arm64/boot/dts/rockchip/rk3568-evb1-v10.dtb kernel/resource.img[0m
 FIT description: U-Boot FIT source file for arm
-Created:         Thu Dec 31 22:27:46 2026
+Created:         Fri Jan  1 19:50:58 2027
  Image 0 (fdt)
   Description:  unavailable
-  Created:      Thu Dec 31 22:27:46 2026
+  Created:      Fri Jan  1 19:50:58 2027
   Type:         Flat Device Tree
   Compression:  uncompressed
-  Data Size:    65757 Bytes = 64.22 KiB = 0.06 MiB
+  Data Size:    67482 Bytes = 65.90 KiB = 0.06 MiB
   Architecture: AArch64
   Load Address: 0xffffff00
   Hash algo:    sha256
-  Hash value:   39c6785808fd77c13bb3cba69163cdaefe6c8889e299de1283e4b13a2247c947
+  Hash value:   3609e92e3196070f203fa0ccdff5a056a5a95eb63e9bb8ba6aff45adc6ed9c83
  Image 1 (kernel)
   Description:  unavailable
-  Created:      Thu Dec 31 22:27:46 2026
+  Created:      Fri Jan  1 19:50:58 2027
   Type:         Kernel Image
   Compression:  uncompressed
-  Data Size:    14158336 Bytes = 13826.50 KiB = 13.50 MiB
+  Data Size:    17897984 Bytes = 17478.50 KiB = 17.07 MiB
   Architecture: AArch64
   OS:           Linux
   Load Address: 0xffffff01
   Entry Point:  0xffffff01
   Hash algo:    sha256
-  Hash value:   802c671016fcfd3c635f8539313345ad6f059dce5503993055a6974badcc62cd
+  Hash value:   3adb5a588cec4a8e1354090db1e27537b34a61c7a83aa41424738b1f98f465fd
  Image 2 (resource)
   Description:  unavailable
-  Created:      Thu Dec 31 22:27:46 2026
+  Created:      Fri Jan  1 19:50:58 2027
   Type:         Multi-File Image
   Compression:  uncompressed
-  Data Size:    6213120 Bytes = 6067.50 KiB = 5.93 MiB
+  Data Size:    6214656 Bytes = 6069.00 KiB = 5.93 MiB
   Hash algo:    sha256
-  Hash value:   b013fe64971dacff767c76e9e05c953661ec3e4d5321e0ecfc01d5c31ec4b8a2
+  Hash value:   a105862a251bc4fdeb5703509e3e73319ac35ff5bff085e76db7f3bffc4363f9
  Default Configuration: 'conf'
  Configuration 0 (conf)
   Description:  unavailable
