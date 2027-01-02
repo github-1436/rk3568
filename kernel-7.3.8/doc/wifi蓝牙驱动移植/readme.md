@@ -1,12 +1,203 @@
-# kernel-7.3.8 WiFi / 蓝牙驱动移植记录（J19 M.2 E-key，AP6398S，bcmdhd 内建）
+# 最终方案：Realtek RTL8852BE（WiFi = PCIe x1 + 蓝牙 = USB），2027-01-02 实板验证通过
 
-> 目标：把参考内核 `kernel-zhengdianyuanzi`（5.10 vendor）里的 AP6xxx WiFi/BT 驱动整套搬到**主线 Linux 7.3.8**
->（DTS `rk3568-evb1-v10.dts`，板子 ztl-YM568），按用户要求**整个 `rockchip_wlan/` 目录拷过来、直接编进内核（=y，不编 ko）**，
-> 在实板上调通 SDIO WiFi（wlan0）与 UART8 蓝牙（hci0）。
-> 状态（2027-01-01 20:03）：**内核编译通过 + 固件与用户态已落 rootfs + update.img 已重打**——`./build.sh k738` 0 error（6 轮迭代，§10）；buildroot 打开 `RKWIFIBT`/`BLUEZ5_UTILS`/`WPA_SUPPLICANT`，固件进 `/lib/firmware`（§5），`./build.sh rootfs` 与 `./build.sh updateimg-linux` 均成功，新整包 `output/linux-updateimg/update.img` = **874,373,706 B**（含 20:02 的 rootfs.ext2）。**下一步：烧板验证 wlan0 / hci0**。
-> 引脚见 §1；改了哪些文件见 §2；完整流程与 C 文件清单见 §3/§4；固件与用户态见 §5。
+> **状态：✅ 已调通并完整实测**（内核 7.3.8 `g2c6b838b75bb-dirty` #51，DTS `rk3568-evb1-v10.dts`，镜像 `update_rtl8852be_v2.img`，md5 `52f7447d731019c8f1bc0dcb99588908`）。
+>
+> 历史说明：下方「RTL8821AE 方案」和「§0~§10 AP6398S/bcmdhd/SDIO 方案」都是排查过程记录，**均已废弃**，勿再照做。模块最终确认为 **BL-M8852BP4 / Realtek RTL8852BE**（依据旧内核调试记录 `RK3568_Y568_RTL8852BE_WIFI蓝牙调试修改总结.md`）。
+
+## 1. 硬件与驱动结论
+
+| 项 | 结论 |
+|---|---|
+| 模块 | BL-M8852BP4 / **RTL8852BE**，M.2 E-key（J19） |
+| WiFi | PCIe x1，`10ec:b852`，主线内核树内驱动 **`rtw89_8852be`**（`CONFIG_RTW89=y` + `CONFIG_RTW89_8852BE=y`） |
+| 蓝牙 | **USB HCI**，`0bda:b85b`，`btusb` + `btrtl`（`CONFIG_BT_HCIBTUSB=y`），**不是 UART8**，也不是 SDIO |
+| 模块供电 | `WIFI_PWREN_H = GPIO3_A2`（高有效）→ U32 MT9700 → `VCC3V3_WIFI`；`startup-delay-us = <200000>`，`vin-supply = <&vcc3v3_pcie>`，`regulator-always-on` |
+| Radio 使能 | `W_DISABLE1# = GPIO0_C0`（WiFi）、`W_DISABLE2# = GPIO0_C1`（蓝牙/radio），**高电平使能**；DTS 用 gpio-hog `output-high` 常开 |
+| PCIe 侧带 | `CLKREQ# = GPIO1_B0`、`PEWAKE# = GPIO1_B1` 走 pinctrl func4；**`PERST# = GPIO1_B2` 必须当普通 GPIO 做 `reset-gpios`**（pinctrl 设 `RK_FUNC_GPIO`） |
+| 关键根因 | 之前按 RTL8821AE 配成 `pcie20m2_pins` 全 func4 且无 `reset-gpios`，pcie2x1 一访问 DBI 就 RCU stall；改成 vendor 的「PERST# GPIO reset」后 pcie2x1 正常枚举 10ec:b852，且 3x2 NVMe 不受影响 |
+
+## 2. DTS 改动（`arch/arm64/boot/dts/rockchip/rk3568-evb1-v10.dts`）
+
+```dts
+/* pcie2x1 = J19 E-key WiFi，PERST# 走 GPIO reset */
+&pcie2x1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie20_wifi_clkreq_wake &pcie20_wifi_perst_gpio>;
+	reset-gpios = <&gpio1 RK_PB2 GPIO_ACTIVE_HIGH>;
+	vpcie3v3-supply = <&vcc3v3_wifi>;
+	status = "okay";
+};
+&combphy2 { status = "okay"; };   /* 与 sata2 共用，sata2 保持 disabled */
+&sata2    { status = "disabled"; };
+&sdmmc2   { status = "disabled"; };  /* 模块不走 SDIO */
+&wireless_bluetooth { status = "disabled"; };
+&uart8 { status = "disabled"; };     /* 蓝牙不走 UART */
+
+&pinctrl {
+	pcie20_wifi_clkreq_wake: pcie20-wifi-clkreq-wake {
+		rockchip,pins = <1 RK_PB0 4 &pcfg_pull_none>,
+				<1 RK_PB1 4 &pcfg_pull_none>;
+	};
+	pcie20_wifi_perst_gpio: pcie20-wifi-perst-gpio {
+		rockchip,pins = <1 RK_PB2 RK_FUNC_GPIO &pcfg_pull_none>;
+	};
+};
+
+/* W_DISABLE1/2 常高使能；蓝牙对应 GPIO0_C1 */
+&gpio0 {
+	gpio-hog {
+		gpio-hog;
+		gpios = <RK_PC0 GPIO_ACTIVE_HIGH>, <RK_PC1 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wifi-disable";
+	};
+};
+
+vcc3v3_wifi: regulator-vcc3v3-wifi {
+	compatible = "regulator-fixed";
+	regulator-name = "vcc3v3_wifi";
+	gpio = <&gpio3 RK_PA2 GPIO_ACTIVE_HIGH>;
+	enable-active-high;
+	startup-delay-us = <200000>;
+	vin-supply = <&vcc3v3_pcie>;
+	regulator-always-on;
+	status = "okay";
+};
+
+/* 蓝牙走 USB Host：USB2 PHY + EHCI/OHCI/XHCI 全部 okay */
+&usb2phy0 { status = "okay"; };
+&usb2phy0_host { phy-supply = <&vcc5v0_usb_host>; status = "okay"; };
+&usb_host0_ehci { status = "okay"; };
+&usb_host0_ohci { status = "okay"; };
+&usb_host0_xhci { extcon = <&usb2phy0>; status = "okay"; };
+&usb_host1_ehci { status = "okay"; };
+&usb_host1_ohci { status = "okay"; };
+&usb_host1_xhci { status = "okay"; };
+&usb2phy1 { status = "okay"; };
+```
+
+## 3. defconfig 改动（`rk3568_minimal_defconfig`）
+
+```text
+CONFIG_RTW89=y
+CONFIG_RTW89_8852BE=y
+
+CONFIG_BT=y
+CONFIG_BT_BREDR=y
+CONFIG_BT_LE=y
+CONFIG_BT_RFCOMM=y
+CONFIG_BT_HIDP=y
+CONFIG_BT_HCIBTUSB=y
+
+CONFIG_USB=y
+CONFIG_USB_DWC3=y
+CONFIG_USB_DWC3_HOST=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_XHCI_PLATFORM=y
+CONFIG_USB_EHCI_HCD=y
+CONFIG_USB_EHCI_HCD_PLATFORM=y
+CONFIG_USB_OHCI_HCD=y
+CONFIG_USB_OHCI_HCD_PLATFORM=y
+CONFIG_EXTCON=y                      # 关键！见下
+CONFIG_PHY_ROCKCHIP_INNO_USB2=y
+```
+
+**USB Host 的两个坑**：
+1. `PHY_ROCKCHIP_INNO_USB2` 在 Kconfig 里 `depends on EXTCON`。`CONFIG_EXTCON` 没开时该符号被静默丢弃，`usb2phy` 不 probe → 所有 USB Host 不 probe → `lsusb` 为空。必须显式加 `CONFIG_EXTCON=y`。
+2. `rtw89` 是内建驱动，pcie2x1 在约 1.4s 就 probe，而 rootfs（eMMC ext4）到约 2.6s 才挂载，导致开机首次 `request_firmware("rtw89/rtw8852b_fw-2.bin")` 返回 `-ENOENT`（probe -22），之后驱动核心不会重试。解决见 §4 的 `S45wifibt`。
+
+## 4. 固件与启动脚本（buildroot overlay）
+
+- `fs-overlay/usr/lib/firmware/rtw89/rtw8852b_fw{,-1,-2}.bin`（来自 Ubuntu `linux-firmware-realtek` 包，zstd 解压）
+- `fs-overlay/usr/lib/firmware/rtl_bt/rtl8852bu_{fw,config}.bin`
+- `fs-overlay/etc/init.d/S45wifibt` 重写：删掉旧 Broadcom UART `brcm_patchram_plus1` 逻辑；rootfs 挂载后若 `0000:01:00.0` 未绑定，就向 `/sys/bus/pci/drivers/rtw89_8852be/bind` 写一次设备号，让 rtw89 重新 probe 并正常加载固件：
+
+```sh
+DEV=0000:01:00.0
+DRV=/sys/bus/pci/drivers/rtw89_8852be
+if [ -d "$DRV" ] && [ -e "/sys/bus/pci/devices/$DEV" ] && [ ! -e "$DRV/$DEV" ]; then
+	echo "$DEV" > "$DRV/bind"
+fi
+```
+
+## 5. 实测结果（2027-01-02 19:35~19:50）
+
+**WiFi**
+- `lspci -nn`：`01:00.0 Class 0280: 10ec:b852`；`21:00.0 Class 0108: 10ec:5765`（pcie3x2 NVMe Gen3 x2 仍正常）
+- `dmesg`：`rtw89_8852be 0000:01:00.0: loaded firmware rtw89/rtw8852b_fw-2.bin`，FW `0.29.29.15`，`rfkill hardware state changed to enable`，`wlp1s0: renamed from wlan0`
+- `iw dev wlp1s0 scan trigger; sleep 8; iw dev wlp1s0 scan dump`：27 个 BSS / 29 条 SSID，2.4G + 5G，最强 **360WiFi-BEC730**（2447MHz，-50 dBm）
+- 注意：`iw scan` 前台直接跑可能很久不返回，用 `scan trigger` + 等几秒 + `scan dump` 更稳
+
+**蓝牙**
+- `lsusb`：`Bus 003 Device 002: ID 0bda:b85b Realtek Bluetooth Radio`
+- `hci0`：`UP RUNNING`，BD `94:ba:06:f6:85:bf`，HCI 5.2；`btrtl` 加载 `rtl8852bu_fw.bin` + `rtl8852bu_config.bin`，FW `0x42d34e04`
+- `bluetoothctl --timeout 15 scan on`：发现手机 `bt`（94:08:C7:99:79:4C）等 10+ 设备
+- `pair` → `Pairing successful`；`trust` → Trusted yes；`Connected: yes`；`l2ping -c 3` → **3 sent, 3 received, 0% loss**（49/168/68 ms）
+
+**GPIO 实际状态**（`/sys/kernel/debug/gpio`）
+- `gpio-2  regulator-vcc3v3-wif (GPIO3_A2) out hi`
+- `gpio-16 wifi_disable1 (GPIO0_C0) out hi`
+- `gpio-17 wifi_disable2 (GPIO0_C1) out hi`（蓝牙使能脚）
+- `gpio-28 regulator-vcc3v3-pci out hi`、`gpio-27 regulator-vcc5v0-usb out hi`
+
+## 6. 复现步骤
+
+```sh
+# 内核（改 dts/defconfig 后）
+cd ~/ztl && ./build.sh k738
+# rootfs（改 overlay / 固件后）
+cd ~/ztl && make -C buildroot O=$PWD/buildroot/output/rockchip_rk3568
+# 打包镜像
+cd ~/ztl && ./build.sh updateimg-linux     # → output/linux-updateimg/update.img
+```
+
+## 7. 旧 AP6398S/AIC 兼容层清理（2027-01-02，commit `632b63441`）
+
+RTL8852BE 方案走主线 rtw89（PCIe）+ btusb/btrtl（USB），原为 AP6398S/bcmdhd 移植准备的 vendor 兼容层已全部删除并回退：
+
+- defconfig 去掉 `CONFIG_RFKILL_RK`（保留主线 `CONFIG_RFKILL=y`）
+- `drivers/net/wireless/rockchip_wlan/`（16 个 vendor 驱动，约 227MB）整体删除；`drivers/net/wireless/Kconfig`、`Makefile` 里的 `WL_ROCKCHIP` 引用回退
+- `net/rfkill/rfkill-wlan.c`、`rfkill-bt.c` 删除，`net/rfkill/Kconfig`、`Makefile` 的 `RFKILL_RK` 条目回退
+- 兼容头文件 `include/linux/{of_gpio,rfkill-wlan,rfkill-bt,wakelock}.h`、`include/linux/rockchip/`、`include/linux/soc/rockchip/` 删除；`drivers/gpio/gpiolib-of.c` 回退（去掉本地 `enum of_gpio_flags` 与 `of_get_named_gpio_flags()` 导出）
+- buildroot overlay/target 只保留 `rtw89/rtw8852b_fw*.bin` 与 `rtl_bt/rtl8852bu_{fw,config}.bin`
+- 复核：重编内核 0 warning；`System.map` 仍有 1392 个 rtw89/rtw8852b 符号、0 个 rfkill_wlan/rfkill_bt/rockchip_wifi 符号；`CONFIG_EXTCON=y`、`CONFIG_PHY_ROCKCHIP_INNO_USB2=y`、`CONFIG_RTW89_8852BE=y` 不变
 
 ---
+
+# kernel-7.3.8 WiFi / 蓝牙驱动移植记录（J19 M.2 E-key）
+
+> 目标：把参考内核 `kernel-zhengdianyuanzi`（5.10 vendor）里的 WiFi/BT 驱动搬到**主线 Linux 7.3.8**
+>（DTS `rk3568-evb1-v10.dts`，板子 ztl-YM568），在实板上调通 WiFi（wlan0）与蓝牙（hci0）。
+>
+> **⚠ 方案更正（2027-01-01 21:33）：WiFi 模块实为 Realtek RTL8821AE（PCIe x1），不是 AP6398S（SDIO）**。
+> 当前生效方案已切换为内核树内 `rtlwifi/rtl8821ae` + `pcie2x1`；下方 §0~§10 中 AP6398S/bcmdhd/SDIO 的内容是上一版记录（留档备查，勿再照做）。
+>
+> **当前状态（2027-01-01 21:33）**：
+> - defconfig：去掉 `CONFIG_WL_ROCKCHIP/BCMDHD*/AP6XXX`，改为 `CONFIG_RTL8821AE=y`（自动 select `RTLWIFI=y`、`RTLWIFI_PCI=y`、`RTLBTCOEXIST=y`）；`CONFIG_PCI=y`、`PCIE_ROCKCHIP_DW_HOST=y`、`PHY_ROCKCHIP_NANENG_COMBO_PHY=y` 原已具备。
+> - DTS（`rk3568-evb1-v10.dts`）：`&pcie2x1` 改为 `okay` + `pinctrl-0=<&pcie20m2_pins>` + `vpcie3v3-supply=<&vcc3v3_wifi>`；新增 gpio-hog：`W_DISABLE1/2`(GPIO0_C0/C1) 输出低、`WL_REG_ON`(GPIO3_D5) 输出高；删除 `sdio_pwrseq`、`wireless_wlan` 节点，`&sdmmc2` 改 `disabled`；`wireless_bluetooth`/`uart8` 保留未动。
+> - 固件：`rtl8821aefw.bin`(28984)、`rtl8821aefw_29.bin`(28348)、`rtl8821aefw_wowlan.bin`(19858) 取自 Debian `firmware-realtek_20261124-1_all.deb`（`/tmp/fw_rtl`），已拷入 `buildroot/board/rockchip/rk3566_rk3568/fs-overlay/usr/lib/firmware/rtlwifi/`（板上 `/lib/firmware/rtlwifi/`）。
+> - 构建：`./build.sh k738` 21:25 成功（0 error，`rtl8821ae` 10 个 `.o` 编入内建，`System.map` 141 个 rtl8821ae 符号，DTB 含 `wifi_disable1/2`、`wl_reg_on`、`pcie20m2-pins`）；`./build.sh rootfs` 21:29 成功（`rootfs.ext2` 21:29:07）；`./build.sh updateimg-linux` 21:31 成功 → `output/linux-updateimg/update.img` = **873,544,266 B**（md5 `2f2d1e8907fa781fb823271f542ad2d4`），已复制到 Windows 桌面 `update_rtl8821ae.img` 待烧录。
+> - 待办：烧录后在板上验证 `lspci`（应见 `10ec:8821` RTL8821AE）、`dmesg | grep -i rtl`、`wlan0` 与扫描；BT 是否也是 Realtek/是否保留原 Broadcom 方案待确认。
+
+---
+
+## 更正说明：RTL8821AE（PCIe）方案改动清单（2027-01-01 21:27~21:33）
+
+| 项 | 旧方案（AP6398S SDIO） | 新方案（RTL8821AE PCIe） |
+|---|---|---|
+| 驱动 | `rockchip_wlan/rkwifi/bcmdhd`（拷入并 6 轮适配） | 内核自带 `drivers/net/wireless/realtek/rtlwifi/rtl8821ae`，`CONFIG_RTL8821AE=y` |
+| 总线 | `&sdmmc2` SDIO 4-bit + `sdio_pwrseq` + `wireless_wlan` | `&pcie2x1`（`pcie@fe260000`，`pcie20m2_pins`，`combphy2`） |
+| 模块控制脚 | WL_REG_ON 由 sdio_pwrseq 控制；WIFI_PWREN=GPIO3_A2（vcc3v3_wifi） | 仍用 `vcc3v3_wifi`（GPIO3_A2 常开）；WL_REG_ON（GPIO3_D5）gpio-hog 常高；**W_DISABLE1/2（GPIO0_C0/C1，低有效且板上 10K 上拉）gpio-hog 拉低使能**；PCIe PERST#/CLKREQ#/PEWAKE#=GPIO1_B2/B0/B1 func4（`pcie20m2_pins`） |
+| 固件 | `fw_bcmdhd.bin`/`nvram.txt`（rootfs 内已有，仍保留但不再使用） | `/lib/firmware/rtlwifi/rtl8821aefw{,_29,_wowlan}.bin` |
+| 用户态 | `S45wifibt`（brcm_patchram 给 BT；WiFi 无需脚本） | WiFi 无需初始化脚本，内核 PCIe probe 自动加载固件；`wpa_supplicant`/`wpa_cli`/`wpa_passphrase`、`hciconfig` 等已在 rootfs |
+| defconfig | `CONFIG_WL_ROCKCHIP/BCMDHD/BCMDHD_SDIO/AP6XXX` | 改为 `CONFIG_RTL8821AE=y`（`CONFIG_RFKILL/RFKILL_RK/CFG80211/MAC80211` 保留） |
+| 验证入口 | `dmesg | grep -i bcmdhd` | `lspci -nn`、`dmesg | grep -iE "rtl|pcie"`、`ip link`、`wpa_cli -i wlan0 scan_results` |
+
+> 说明：RTL8821AE 是单 WiFi 芯片（PCIe，无蓝牙）；原 AP6398S 的 `bcmdhd`/SDIO 固件和 `S45wifibt`（Broadcom `brcm_patchram_plus1`）仍留在树/rootfs 内未删，待确认蓝牙方案后再处理。
+
+---
+
+## 以下 §0~§10 为旧 AP6398S/bcmdhd（SDIO）方案记录（已废弃，留档）
 
 ## 0. 当前状态
 
@@ -585,3 +776,19 @@ cache/wslssh/run.sh 'python3 /tmp/patch_roundN.py'
 | 整包 | `./build.sh updateimg-linux`（20:03:16，UPD_EXIT=0）：`output/linux-updateimg/update.img` = **874,373,706 B**（旧 854,450,762）；`output/linux-7.3.8/update.img` 符号链接指向它；`boot.img`=19:44 FIT 内核，`system.img`=20:02 rootfs.ext2 |
 | 脚本 | 本地 `cache/patch_rootfs_wifibt.py`，经 SSH 执行于 WSL（幂等）；WSL 侧 `/tmp/patch_rootfs_wifibt.py` |
 | 关键认知 | 因为 `CONFIG_BCMDHD_REQUEST_FW=y`（`DHD_LINUX_STD_FW_API`），bcmdhd 实际用 `request_firmware("fw_bcmdhd.bin"/"nvram.txt")` 从 `/lib/firmware/` 取，不是 defconfig 里写的 `/vendor/etc/firmware/`（该路径只在非 STD_FW_API 编译分支使用） |
+
+### 第 8 步（2027-01-01 21:22~21:33）：改按 Realtek RTL8821AE（PCIe）方案
+
+| 项 | 内容 |
+|---|---|
+| 依据 | 用户确认参考内核只有 `kernel-zhengdianyuanzi`（5.10.226），WiFi 模块是 Realtek RTL8821AE（PCIe x1）；引脚表确认 J19 的 PCIe 信号与 W_DISABLE1/2（GPIO0_C0/C1，低有效、10K 上拉到 VCC3V3_WIFI） |
+| 驱动 | 7.3.8 树内 `drivers/net/wireless/realtek/rtlwifi/rtl8821ae`（`config RTL8821AE`，depends on PCI，select RTLWIFI/RTLWIFI_PCI/RTLBTCOEXIST） |
+| defconfig 改 | 删 `CONFIG_WL_ROCKCHIP`/`CONFIG_BCMDHD*`/`CONFIG_AP6XXX`；加 `CONFIG_RTL8821AE=y`（`CONFIG_PCI/PCIE_ROCKCHIP_DW_HOST/PHY_ROCKCHIP_NANENG_COMBO_PHY` 原有）。`CONFIG_MMC_DW*` 保留未动 |
+| DTS 改（`rk3568-evb1-v10.dts`） | `&pcie2x1 { pinctrl-names="default"; pinctrl-0=<&pcie20m2_pins>; vpcie3v3-supply=<&vcc3v3_wifi>; status="okay"; }`；`&gpio0` 加 2 个 gpio-hog（RK_PC0/RK_PC1，ACTIVE_HIGH，`output-low`，line-name `wifi_disable1/2`）；`&gpio3` 加 gpio-hog（RK_PD5 `output-high`，line-name `wl_reg_on`）；删除 `sdio_pwrseq` 与 `wireless_wlan` 节点；`&sdmmc2` 改 `status="disabled"`；combphy2 保持 okay 并更新注释；`wireless_bluetooth`/`uart8` 未动 |
+| 固件 | 从 `http://deb.debian.org/debian/pool/non-free-firmware/f/firmware-nonfree/firmware-realtek_20261124-1_all.deb`（4.3MB）解出 `usr/lib/firmware/rtlwifi/rtl8821aefw{,_29,_wowlan}.bin`（28984/28348/19858），拷入 `buildroot/board/rockchip/rk3566_rk3568/fs-overlay/usr/lib/firmware/rtlwifi/` |
+| 脚本 | 本地 `cache/patch_round8_rtl8821ae.py`（幂等），经 SSH 在 WSL `/tmp/patch_round8_rtl8821ae.py` 执行 |
+| 内核编译 | `./build.sh k738` 21:27 结束（BUILD_EXIT=0，0 error，1 warning）：`.config` 里 `RTL8821AE=y/RTLWIFI=y/RTLWIFI_PCI=y/RTLBTCOEXIST=y`，无 `BCMDHD`；`rtl8821ae/*.o` 10 个；`System.map` 141 个 rtl8821ae 符号（`rtl_pci_probe`、`rtl8821ae_hal_ops` 等）；DTB 含 `wifi_disable1/2`、`wl_reg_on`、`pcie20m2-pins`；`Image`/`vmlinux`/`boot.img` 21:25~21:26 |
+| rootfs | `./build.sh rootfs` 21:29:07 成功（ROOTFS_EXIT=0），`debugfs` 确认 `/usr/lib/firmware/rtlwifi/` 三个固件在位（rootfs.ext2 843,055,104 B） |
+| 整包 | `./build.sh updateimg-linux` 21:31:34 成功（UPD_EXIT=0）：`output/linux-updateimg/update.img` = **873,544,266 B**（md5 `2f2d1e8907fa781fb823271f542ad2d4`；包内 boot.img 0x1645e00=23,354,880、system.img 0x32400000=843,000,000） |
+| 桌面副本 | 已复制为 `C:/Users/Administrator/Desktop/update_rtl8821ae.img`（873,544,266 B，21:33），供 RKDevTool 选择烧录；原 `Desktop\update.img` 未动 |
+| 备注 | 旧 bcmdhd 目录、rfkill-bt/wlan、bcmdhd 固件、`S45wifibt` 均保留未删；RTL8821AE 无 BT，后续蓝牙方案待确认 |

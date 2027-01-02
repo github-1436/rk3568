@@ -220,19 +220,14 @@
 	};
 
 	/*
-	 * ztl: 参考内核没有 vcc3v3_pi6c（PI6C 时钟 3.3V）与 vcc3v3_wifi（J19 E-key 供电）
-	 * 这两个 regulator，且 pcie2x1 为 disabled，这里同样删除，保持与参考内核一致。
-	 * 若后续要调 J19/SDIO WiFi，按参考内核走 &sdmmc2 + wireless_wlan(GPIO3_PD4)。
-	 */
-	/*
-	 * ztl: WiFi/BT = AP6398S（M.2 E-key J19 模块，SDIO WiFi + UART8 BT + PCM）
-	 * 原理图第 19 页：
+	 * ztl: WiFi 模块 = Realtek RTL8852BE（BL-M8852BP4，M.2 E-key J19，PCIe x1 接口）
+	 * 旧内核（5.10/6.18）已调通配置，见《RK3568_Y568_RTL8852BE_WIFI蓝牙调试修改总结》：
 	 *   WIFI_PWREN_H  = GPIO3_A2 -> U32 MT9700HT5 EN，供 VCC3V3_WIFI 3.3V（模块主供电）
-	 *   WIFI_REG_ON   = GPIO3_D5 -> 模块 WL_REG_ON（SDIO 复位/使能，由 mmc-pwrseq 控制）
-	 *   WIFI_WAKE_HOST= GPIO3_D4 -> 模块 WL_HOST_WAKE（OOB 中断）
-	 * GPIO3_A2 用 regulator-fixed(vcc3v3_wifi) 做 sdmmc2 的 vmmc-supply：mmc core 在
-	 * 上电时序里先开 vmmc，再经 pwrseq 拉高 WL_REG_ON，保证模块先有电再出复位。
-	 * 因此 wireless_wlan 不再写 WIFI,poweren_gpio（避免与 regulator 抢同一个 GPIO）。
+	 *   W_DISABLE1#   = GPIO0_C0，高电平使能 WiFi
+	 *   W_DISABLE2#   = GPIO0_C1，高电平使能蓝牙/radio
+	 *   PERST#        = GPIO1_B2 (PCIE20_PERSTn_M2)，作 reset-gpios 控制
+	 *   CLKREQ#/PEWAKE# = GPIO1_B0/GPIO1_B1，pinctrl 复用 func4
+	 *   WiFi/蓝牙：PCIe2.0 x1 / USB2.0
 	 */
 	vcc3v3_wifi: regulator-vcc3v3-wifi {
 		compatible = "regulator-fixed";
@@ -242,44 +237,16 @@
 		regulator-min-microvolt = <3300000>;
 		regulator-max-microvolt = <3300000>;
 		regulator-always-on;
-		startup-delay-us = <10000>;
+		startup-delay-us = <200000>;
 		vin-supply = <&vcc3v3_pcie>;
 	};
 
-	sdio_pwrseq: sdio-pwrseq {
-		compatible = "mmc-pwrseq-simple";
-		clocks = <&rk809 1>;
-		clock-names = "ext_clock";
-		pinctrl-names = "default";
-		pinctrl-0 = <&wifi_enable_h>;
-		post-power-on-delay-ms = <200>;
-		reset-gpios = <&gpio3 RK_PD5 GPIO_ACTIVE_LOW>;
-	};
-
-	wireless_wlan: wireless-wlan {
-		compatible = "wlan-platdata";
-		rockchip,grf = <&grf>;
-		wifi_chip_type = "ap6398s";
-		WIFI,host_wake_irq = <&gpio3 RK_PD4 GPIO_ACTIVE_HIGH>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&wifi_host_wake_irq>;
-		status = "okay";
-	};
-
 	/*
-	 * ztl: 本板 BT 只走模块的 UART8（M0：TX/RX/RTS/CTS）+ PCM，没有独立的 BT reset/wake 脚
-	 * （M.2 E-key 没引这些信号），所以不写 BT,reset_gpio / BT,wake_gpio / BT,wake_host_irq；
-	 * uart_rts_gpios = GPIO2_B1 仅用于 rfkill-bt 的 rts_gpio/default 两态 pinctrl 切换。
+	 * ztl: RTL8852BE 蓝牙走 USB Host（0bda:b85b），不走 UART8；旧 UART 蓝牙节点禁用。
 	 */
 	wireless_bluetooth: wireless-bluetooth {
 		compatible = "bluetooth-platdata";
-		clocks = <&rk809 1>;
-		clock-names = "ext_clock";
-		uart_rts_gpios = <&gpio2 RK_PB1 GPIO_ACTIVE_LOW>;
-		pinctrl-names = "default", "rts_gpio";
-		pinctrl-0 = <&uart8m0_rtsn>;
-		pinctrl-1 = <&uart8_gpios>;
-		status = "okay";
+		status = "disabled";
 	};
 };
 
@@ -292,9 +259,8 @@
 };
 
 /*
- * ztl: 参考内核 kernel-zhengdianyuanzi 把 combphy0/1/2 三个都置 okay
- * （combphy2_psq 在参考内核里给 sata2 用）；本板 sata2 保持默认 disabled。
- * pcie2x1 已按参考内核 disabled，combphy2 目前无消费者。
+ * ztl: combphy2 是 pcie2x1（J19 E-key）的 PCIe PHY（RK3568 上与 sata2 共用）。
+ * 本板 sata2 保持默认 disabled；pcie2x1 status=okay 时引用 <&combphy2 PHY_TYPE_PCIE>。
  */
 &combphy2 {
 	status = "okay";
@@ -788,7 +754,9 @@
  *   PERST# 走 reset-gpios 而不是 M0 专用复用脚（pcie30x2m0_pins 不引用）。
  *   7.3.8 驱动 start_link 顺序：拉低 reset -> 开 LTSSM -> msleep(PVPERL) -> 拉高释放，
  *   所以 ACTIVE_HIGH 语义与参考内核相同（低=复位中）。
- * - pcie2x1: 参考内核最终 dtb 里是 disabled（J19 E-key 未启用），这里同样 disabled。
+ * - pcie2x1: J19 E-key 上的 Realtek RTL8852BE（PCIe x1，Gen2；10ec:b852）；
+ *   CLKREQ#/PEWAKE#（GPIO1_B0/B1）复用 func4，PERST#（GPIO1_B2）作 GPIO 走
+ *   reset-gpios（旧内核 5.10/6.18 已验证的配置）；100MHz 参考时钟由 SoC 直送。
  */
 &pcie30phy {
 	status = "okay";
@@ -801,7 +769,36 @@
 };
 
 &pcie2x1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie20_wifi_clkreq_wake &pcie20_wifi_perst_gpio>;
+	reset-gpios = <&gpio1 RK_PB2 GPIO_ACTIVE_HIGH>;
+	vpcie3v3-supply = <&vcc3v3_wifi>;
+	status = "okay";
+};
+
+&sata2 {
 	status = "disabled";
+};
+
+/*
+ * ztl: RTL8852BE 使能脚（旧内核调通配置）：
+ *   W_DISABLE1#（GPIO0_C0）/ W_DISABLE2#（GPIO0_C1）高电平使能，gpio-hog 常高；
+ *   WIFI_PWREN_H（GPIO3_A2）由 regulator vcc3v3_wifi 常开拉高。
+ */
+&gpio0 {
+	wifi-disable1-hog {
+		gpio-hog;
+		gpios = <RK_PC0 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wifi_disable1";
+	};
+
+	wifi-disable2-hog {
+		gpio-hog;
+		gpios = <RK_PC1 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wifi_disable2";
+	};
 };
 
 &pinctrl {
@@ -835,19 +832,16 @@
 		};
 	};
 
-	wireless-wlan {
-		wifi_host_wake_irq: wifi-host-wake-irq {
-			rockchip,pins = <3 RK_PD4 RK_FUNC_GPIO &pcfg_pull_down>;
+	rtl8852be {
+		pcie20_wifi_clkreq_wake: pcie20-wifi-clkreq-wake {
+			rockchip,pins =
+				<1 RK_PB0 4 &pcfg_pull_none>,
+				<1 RK_PB1 4 &pcfg_pull_none>;
 		};
-		/* WL_REG_ON(GPIO3_D5) 由 mmc-pwrseq-simple 当 reset-gpios 控制 */
-		wifi_enable_h: wifi-enable-h {
-			rockchip,pins = <3 RK_PD5 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-	};
 
-	wireless-bluetooth {
-		uart8_gpios: uart8-gpios {
-			rockchip,pins = <2 RK_PB1 RK_FUNC_GPIO &pcfg_pull_none>;
+		pcie20_wifi_perst_gpio: pcie20-wifi-perst-gpio {
+			rockchip,pins =
+				<1 RK_PB2 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
 
@@ -902,26 +896,10 @@
 };
 
 /*
- * ztl: J19 M.2 E-key 模块的 SDIO WiFi（SDMMC2 M0：CLK/CMD/D0~D3）
- * WL_REG_ON(GPIO3_D5) 由 sdio_pwrseq 用 reset-gpios 控制上电时序，见根节点 sdio_pwrseq。
+ * ztl: J19 M.2 E-key 模块是 Realtek RTL8852BE（PCIe WiFi + USB 蓝牙），不占 SDMMC2/SDIO，关闭 sdmmc2。
  */
 &sdmmc2 {
-	max-frequency = <150000000>;
-	no-sd;
-	no-mmc;
-	bus-width = <4>;
-	disable-wp;
-	cap-sd-highspeed;
-	cap-sdio-irq;
-	keep-power-in-suspend;
-	mmc-pwrseq = <&sdio_pwrseq>;
-	non-removable;
-	pinctrl-names = "default";
-	pinctrl-0 = <&sdmmc2m0_bus4 &sdmmc2m0_cmd &sdmmc2m0_clk>;
-	sd-uhs-sdr104;
-	/* VCC3V3_WIFI：GPIO3_A2 -> U32 MT9700HT5 EN，mmc core 上电时先于 WL_REG_ON 打开 */
-	vmmc-supply = <&vcc3v3_wifi>;
-	status = "okay";
+	status = "disabled";
 };
 
 &tsadc {
@@ -935,13 +913,10 @@
 };
 
 /*
- * ztl: 蓝牙走 UART8 M0（GPIO2_C6 RX / GPIO2_C5 TX，加 CTI/CTS GPIO2_B2，
- * RTS GPIO2_B1 仅由 rfkill-bt 在 default/rts_gpio 两态间切换）。参考内核 5.10 也是 uart8 + H4。
+ * ztl: RTL8852BE 蓝牙走 USB Host，不走 UART8；禁用 uart8 及旧 UART 蓝牙 pinctrl。
  */
 &uart8 {
-	pinctrl-names = "default";
-	pinctrl-0 = <&uart8m0_xfer &uart8m0_ctsn>;
-	status = "okay";
+	status = "disabled";
 };
 
 &usb_host0_ehci {

@@ -1,5 +1,15 @@
 # kernel-7.3.8 PCIe 驱动移植记录
 
+> **最终状态（2027-01-02 19:50，实板验证）**：两路 PCIe 均已调通 ——
+> - `pcie3x2@fe280000`（J12 M.2 M-key）：NVMe `10ec:5765`，`PCIe Gen.3 x2 link up`（Gen3 x2 15.752 Gb/s）。
+> - `pcie2x1@fe260000`（J19 M.2 E-key）：RTL8852BE WiFi `10ec:b852`，`PCIe Gen.1 x1 link up`（rtw89_8852be 工作，iw scan 正常）。
+> - **pcie2x1 能工作的关键是 PERST# 当 GPIO reset 用**：`reset-gpios = <&gpio1 RK_PB2 GPIO_ACTIVE_HIGH>` + pinctrl `pcie20_wifi_perst_gpio`（`RK_FUNC_GPIO`），CLKREQ#/PEWAKE# 走 func4（`pcie20_wifi_clkreq_wake`），`combphy2` okay、`sata2` disabled、`vcc3v3_wifi` 用 GPIO3_A2 常开 + 200ms 启动延时。
+> - 此前「`pcie20m2_pins` 全 func4 + 无 reset-gpios」会导致 pcie2x1 任何 DBI 访问都 RCU stall；改用上述 vendor 配置后消失。PCIe/combphy 驱动均为干净主线代码，无任何调试补丁。
+> - 详细记录见 `doc/wifi蓝牙驱动移植/readme.md` 顶部「最终方案：RTL8852BE」章节。
+>
+> 以下 §0~§6 为 2027-01-01 的移植过程记录（引脚/原理图核对仍有效，「未编译/未上板」等状态描述已过时）。
+
+
 > 目标：让**主线 Linux 7.3.8** 在 RK3568（实板 ztl-YM568，当前用 `rk3568-evb1-v10` 占位 DTS）上支持板载两路 PCIe：
 > - **PCIe 3.0 x2（M.2 M-key，J12）** → `pcie3x2@fe280000` + `pcie30phy`
 > - **PCIe 2.0 x1（M.2 E-key，J19，WiFi 模块）** → `pcie2x1@fe260000` + `combphy2`
